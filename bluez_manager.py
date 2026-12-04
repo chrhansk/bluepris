@@ -31,6 +31,7 @@ class BlueZManager:
         self.players = {}
         self.instances = {}
         self.refresh_lock = asyncio.Lock()
+        self.known_ignored = set()
 
     async def debug_device(self, device_path, player_path=None):
         device = self.devices.get(device_path, {})
@@ -223,11 +224,14 @@ class BlueZManager:
             service = make_service_name(address)
 
             if not await self.is_media_source(player_path):
-                logging.info(
-                    "Ignoring non-media device: %s (%s)",
-                    name,
-                    address,
-                )
+                if address not in self.known_ignored:
+                    logging.info(
+                        "Ignoring non-media device: %s (%s)",
+                        name,
+                        address,
+                    )
+                else:
+                    self.known_ignored.add(address)
                 continue
 
             available[service] = (
