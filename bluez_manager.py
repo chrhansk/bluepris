@@ -32,6 +32,54 @@ class BlueZManager:
         self.instances = {}
         self.refresh_lock = asyncio.Lock()
 
+    async def debug_device(self, device_path, player_path=None):
+        device = self.devices.get(device_path, {})
+
+        logger.info("BLUETOOTH DEVICE")
+
+        logger.info(f"Object path: {device_path}")
+
+        for key, value in sorted(device.items()):
+            logger.info(f"  Device.{key}: {value!r}")
+
+        if not player_path:
+            logger.info("No MediaPlayer1 object")
+            return
+
+        logger.info(f"\nAVRCP player: {player_path}")
+
+        for prop in (
+            "Status",
+            "Track",
+            "Name",
+            "Type",
+            "Subtype",
+            "Browsable",
+            "Searchable",
+            "Equalizer",
+            "Repeat",
+            "Shuffle",
+            "Scan",
+            "Position",
+            "Browsable",
+            "Playlist",
+        ):
+            try:
+                result = await self.call(
+                    BLUEZ,
+                    player_path,
+                    PROPERTIES,
+                    "Get",
+                    "ss",
+                    [PLAYER, prop],
+                )
+
+                logger.info(f"  Player.{prop}: {unwrap(result[0])!r}")
+
+            except Exception:
+                pass
+
+
     async def call(self, destination, path, interface, member,
                    signature="", body=None):
         msg = Message(
@@ -102,6 +150,19 @@ class BlueZManager:
 
                 self.devices = devices
                 self.players = players
+
+                # for device_path, device in sorted(devices.items()):
+                #     print(
+                #         f"\nDevice: {device.get('Name', 'Unknown')} "
+                #         f"({device.get('Address', 'Unknown')})"
+                #     )
+                #     print(f"  Connected: {device.get('Connected')}")
+                #     print(f"  Paired: {device.get('Paired')}")
+                #     print(f"  UUIDs: {device.get('UUIDs')}")
+
+                #     for player_path in players:
+                #         if player_path.startswith(device_path + "/"):
+                #             await self.debug_device(device_path, player_path)
 
                 await self.synchronize()
 
