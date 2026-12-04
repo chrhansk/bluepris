@@ -7,7 +7,7 @@ from dbus_next.service import (
     PropertyAccess,
 )
 
-from log import logger
+from .log import logger
 
 PATH = "/org/mpris/MediaPlayer2"
 

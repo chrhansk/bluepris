@@ -1,0 +1,19 @@
+[project]
+name = "bluepris"
+version = "0.1.0"
+description = "Provides MPRIS interface for bluetooth streaming devices"
+readme = "README.md"
+authors = [
+    { name = "Christoph Hansknecht", email = "c.hansknecht@gmx.de" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "dbus-next>=0.2.3",
+]
+
+[project.scripts]
+bluepris = "bluepris.main:cli"
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14.0"]
+build-backend = "uv_build"

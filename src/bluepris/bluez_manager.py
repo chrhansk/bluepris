@@ -1,3 +1,5 @@
+#!/usr/bin/env python3
+
 import asyncio
 import logging
 import re
@@ -5,7 +7,7 @@ import re
 from dbus_next import BusType, Message, MessageType
 from dbus_next.aio import MessageBus
 
-from log import logger
+from .log import logger
 
 BLUEZ = "org.bluez"
 PLAYER = "org.bluez.MediaPlayer1"
@@ -205,7 +207,7 @@ class BlueZManager:
                 logger.exception("BlueZ discovery failed")
 
     async def synchronize(self):
-        from mpris_player import MprisPlayer
+        from .mpris_player import MprisPlayer
 
         available = {}
 
