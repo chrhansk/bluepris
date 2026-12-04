@@ -127,6 +127,40 @@ class BlueZManager:
 
         await self.refresh()
 
+    async def is_media_source(self, player_path):
+        try:
+            track = await self.call(
+                BLUEZ,
+                player_path,
+                PROPERTIES,
+                "Get",
+                "ss",
+                [PLAYER, "Track"],
+            )
+
+            track = unwrap(track[0])
+
+            if track:
+                return True
+
+        except Exception:
+            pass
+
+        try:
+            searchable = await self.call(
+                BLUEZ,
+                player_path,
+                PROPERTIES,
+                "Get",
+                "ss",
+                [PLAYER, "Searchable"],
+            )
+
+            return bool(unwrap(searchable[0]))
+
+        except Exception:
+            return False
+
     async def refresh(self):
         async with self.refresh_lock:
             try:
@@ -187,6 +221,14 @@ class BlueZManager:
 
             name = device.get("Name") or address
             service = make_service_name(address)
+
+            if not await self.is_media_source(player_path):
+                logging.info(
+                    "Ignoring non-media device: %s (%s)",
+                    name,
+                    address,
+                )
+                continue
 
             available[service] = (
                 player_path, device_path, name
