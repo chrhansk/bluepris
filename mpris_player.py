@@ -1,4 +1,3 @@
-
 from dbus_next import BusType, DBusError, Variant
 from dbus_next.aio import MessageBus
 from dbus_next.service import (
@@ -7,6 +6,8 @@ from dbus_next.service import (
     dbus_property,
     PropertyAccess,
 )
+
+from log import logger
 
 PATH = "/org/mpris/MediaPlayer2"
 
@@ -33,7 +34,7 @@ class MprisPlayer:
         ).connect()
 
         self.root = RootInterface(self)
-        self.player = PlayerInterface(self)
+        self.player = PlayerInterface(self, self.device_path)
 
         self.bus.export(PATH, self.root)
         self.bus.export(PATH, self.player)
@@ -197,9 +198,10 @@ class RootInterface(ServiceInterface):
 
 class PlayerInterface(ServiceInterface):
 
-    def __init__(self, instance):
+    def __init__(self, instance, device_path):
         super().__init__("org.mpris.MediaPlayer2.Player")
         self.instance = instance
+        self.device_path = device_path
 
     @dbus_property(access=PropertyAccess.READ)
     def PlaybackStatus(self) -> 's':
@@ -263,14 +265,17 @@ class PlayerInterface(ServiceInterface):
 
     @method()
     async def Play(self):
+        logger.info("Playing on device %s", self.device_path)
         await self.instance.command("Play")
 
     @method()
     async def Pause(self):
+        logger.info("Pausing on device %s", self.device_path)
         await self.instance.command("Pause")
 
     @method()
     async def PlayPause(self):
+        logger.info("Playing/pausing on device %s", self.device_path)
         command = (
             "Pause" if self.instance.status == "Playing"
             else "Play"

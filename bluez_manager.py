@@ -5,6 +5,8 @@ import re
 from dbus_next import BusType, Message, MessageType
 from dbus_next.aio import MessageBus
 
+from log import logger
+
 BLUEZ = "org.bluez"
 PLAYER = "org.bluez.MediaPlayer1"
 DEVICE = "org.bluez.Device1"
@@ -104,7 +106,7 @@ class BlueZManager:
                 await self.synchronize()
 
             except Exception:
-                logging.exception("BlueZ discovery failed")
+                logger.exception("BlueZ discovery failed")
 
     async def synchronize(self):
         from mpris_player import MprisPlayer
@@ -133,7 +135,7 @@ class BlueZManager:
         for service in list(self.instances):
             if service not in available:
                 player = self.instances.pop(service)
-                logging.info("Removing %s", service)
+                logger.info("Removing %s", service)
                 await player.close()
 
         # Add newly connected devices.
@@ -152,10 +154,10 @@ class BlueZManager:
             try:
                 await player.start()
                 self.instances[service] = player
-                logging.info("Registered %s (%s)", service, name)
+                logger.info("Registered %s (%s)", service, name)
 
             except Exception:
-                logging.exception("Could not register %s", service)
+                logger.exception("Could not register %s", service)
                 await player.close()
 
     def handle_signal(self, message):
