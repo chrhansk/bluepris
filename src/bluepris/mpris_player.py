@@ -1,15 +1,38 @@
+import time
+
 from dbus_next import BusType, DBusError, Variant
 from dbus_next.aio import MessageBus
 from dbus_next.service import (
     ServiceInterface,
     method,
     dbus_property,
+    signal,
     PropertyAccess,
 )
 
 from .log import logger
 
 PATH = "/org/mpris/MediaPlayer2"
+
+BLUEZ = "org.bluez"
+PLAYER_IFACE = "org.bluez.MediaPlayer1"
+
+# Errors that mean "the object/interface we are talking to is gone".
+STALE_ERRORS = {
+    "org.freedesktop.DBus.Error.UnknownObject",
+    "org.freedesktop.DBus.Error.UnknownMethod",
+    "org.freedesktop.DBus.Error.UnknownInterface",
+    "org.freedesktop.DBus.Error.UnknownProperty",
+    "org.bluez.Error.DoesNotExist",
+    "org.bluez.Error.NotAvailable",
+}
+
+
+def is_stale_error(error):
+    error_type = getattr(error, "type", "") or ""
+    if error_type in STALE_ERRORS:
+        return True
+    return any(name in str(error) for name in STALE_ERRORS)
 
 
 class MprisPlayer:
@@ -23,6 +46,12 @@ class MprisPlayer:
 
         self.status = "Stopped"
         self.metadata = {}
+
+        # Position tracking (microseconds). BlueZ only reports Position
+        # occasionally, so we keep the last known value plus a timestamp and
+        # extrapolate while playing.
+        self.position_base = 0
+        self.position_ts = time.monotonic()
 
         self.bus = None
         self.root = None
@@ -53,24 +82,110 @@ class MprisPlayer:
 
     async def get_property(self, name):
         result = await self.manager.call(
-            "org.bluez",
+            BLUEZ,
             self.path,
             "org.freedesktop.DBus.Properties",
             "Get",
             "ss",
-            ["org.bluez.MediaPlayer1", name],
+            [PLAYER_IFACE, name],
         )
         return result[0].value
 
+    async def resolve_path(self):
+        """Find the current MediaPlayer1 object path for this device."""
+        result = await self.manager.call(
+            BLUEZ,
+            "/",
+            "org.freedesktop.DBus.ObjectManager",
+            "GetManagedObjects",
+            "",
+            [],
+        )
+        objects = result[0]
+        prefix = self.device_path + "/"
+        candidates = sorted(
+            path
+            for path, interfaces in objects.items()
+            if path.startswith(prefix) and PLAYER_IFACE in interfaces
+        )
+        if not candidates:
+            return None
+        if self.path in candidates:
+            return self.path
+        return candidates[0]
+
+    async def recover_path(self):
+        """Re-resolve the BlueZ player path. Returns True if a player exists."""
+        try:
+            new_path = await self.resolve_path()
+        except Exception as error:
+            logger.warning(
+                "Could not resolve player for %s: %s", self.device_path, error
+            )
+            return False
+
+        if new_path is None:
+            logger.warning("No MediaPlayer1 object under %s", self.device_path)
+            return False
+
+        if new_path != self.path:
+            logger.info("Player path changed: %s -> %s", self.path, new_path)
+        else:
+            logger.info("Player path unchanged (%s), retrying", new_path)
+        self.path = new_path
+        return True
+
+    def set_path(self, path):
+        """Called by the manager when BlueZ announces a (new) player path."""
+        if path != self.path:
+            logger.info("Player path updated: %s -> %s", self.path, path)
+            self.path = path
+
+    async def get_property_recovering(self, name):
+        try:
+            return await self.get_property(name)
+        except Exception as error:
+            if not is_stale_error(error) or not await self.recover_path():
+                raise
+        return await self.get_property(name)
+
+    def get_position(self):
+        """Current position in microseconds, extrapolated while playing."""
+        position = self.position_base
+        if self.status == "Playing":
+            position += int((time.monotonic() - self.position_ts) * 1_000_000)
+
+        length = self.metadata.get("mpris:length")
+        if length is not None and position > length.value:
+            position = length.value
+
+        return max(0, int(position))
+
+    def set_position(self, position_us, emit=True):
+        """Store a known position and emit Seeked if it jumped."""
+        expected = self.get_position()
+        self.position_base = max(0, int(position_us))
+        self.position_ts = time.monotonic()
+
+        if emit and self.player and abs(self.position_base - expected) > 2_000_000:
+            self.player.Seeked(self.position_base)
+
+    async def refresh_position(self):
+        try:
+            position_ms = await self.get_property_recovering("Position")
+            self.set_position(int(position_ms) * 1000)
+        except Exception as error:
+            logger.debug("Refreshing position of %s failed: %s", self.path, error)
+
     async def refresh_status(self):
         try:
-            self.update_status(await self.get_property("Status"))
-        except Exception:
-            pass
+            self.update_status(await self.get_property_recovering("Status"))
+        except Exception as error:
+            logger.warning("Refreshing status of %s failed: %s", self.path, error)
 
     async def refresh_metadata(self):
         try:
-            track = await self.get_property("Track")
+            track = await self.get_property_recovering("Track")
             metadata = {
                 "mpris:trackid": Variant(
                     "o", PATH + "/TrackList/CurrentTrack"
@@ -107,9 +222,17 @@ class MprisPlayer:
                 )
 
             self.update_metadata(metadata)
+            await self.refresh_position()
 
-        except Exception:
-            pass
+        except Exception as error:
+            logger.warning("Refreshing metadata of %s failed: %s", self.path, error)
+
+    def on_properties_changed(self, changed):
+        """Optional hook: manager can forward MediaPlayer1 PropertiesChanged."""
+        if "Position" in changed:
+            self.set_position(int(changed["Position"].value) * 1000)
+        if "Status" in changed:
+            self.update_status(changed["Status"].value)
 
     def update_status(self, value):
         mapping = {
@@ -121,21 +244,46 @@ class MprisPlayer:
         status = mapping.get(str(value).lower(), "Stopped")
 
         if status != self.status:
+            # Freeze the extrapolated position before the state flips.
+            self.position_base = self.get_position()
+            self.position_ts = time.monotonic()
+            if status == "Stopped":
+                self.position_base = 0
             self.status = status
-            self.player.emit_properties_changed({
-                "PlaybackStatus": status
-            })
+            if self.player:
+                self.player.emit_properties_changed({
+                    "PlaybackStatus": status
+                })
 
     def update_metadata(self, metadata):
         if metadata != self.metadata:
+            track_changed = bool(self.metadata)
             self.metadata = metadata
-            self.player.emit_properties_changed({
-                "Metadata": metadata
-            })
+            if track_changed:
+                # New track: restart from 0 until BlueZ reports a position.
+                self.set_position(0)
+            if self.player:
+                self.player.emit_properties_changed({
+                    "Metadata": metadata
+                })
 
     async def command(self, name):
         try:
-            await self.manager.call_player(self.path, name)
+            logger.info("Calling %s on %s", name, self.path)
+            try:
+                await self.manager.call_player(self.path, name)
+            except Exception as error:
+                if not is_stale_error(error):
+                    raise
+                logger.warning(
+                    "%s on %s failed (%s); re-resolving player",
+                    name, self.path, error,
+                )
+                if not await self.recover_path():
+                    raise
+                logger.info("Retrying %s on %s", name, self.path)
+                await self.manager.call_player(self.path, name)
+                await self.refresh_metadata()
 
             status = {
                 "Play": "Playing",
@@ -147,10 +295,11 @@ class MprisPlayer:
                 self.update_status(status)
 
         except Exception as error:
+            logger.error("BlueZ call %s on %s failed: %s", name, self.path, error)
             raise DBusError(
                 "org.mpris.MediaPlayer2.Player.Error.Failed",
                 str(error),
-            )
+            ) from None
 
 
 class RootInterface(ServiceInterface):
@@ -229,7 +378,11 @@ class PlayerInterface(ServiceInterface):
 
     @dbus_property(access=PropertyAccess.READ)
     def Position(self) -> 'x':
-        return 0
+        return self.instance.get_position()
+
+    @signal()
+    def Seeked(self, position) -> 'x':
+        return position
 
     @dbus_property(access=PropertyAccess.READ)
     def MinimumRate(self) -> 'd':
@@ -275,11 +428,8 @@ class PlayerInterface(ServiceInterface):
 
     @method()
     async def PlayPause(self):
-        logger.info("Playing/pausing on device %s", self.device_path)
-        command = (
-            "Pause" if self.instance.status == "Playing"
-            else "Play"
-        )
+        await self.instance.refresh_status()
+        command = "Pause" if self.instance.status == "Playing" else "Play"
         await self.instance.command(command)
 
     @method()
